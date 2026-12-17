@@ -12,7 +12,7 @@ test('totals include tax, fractional quantities, zero prices, and credits', () =
     { quantity: 1, unitPrice: -20, tax: 0 },
     { quantity: 2, unitPrice: 0, tax: 0 }
   ]);
-  assert.deepEqual(totals, { subtotal: 130, totalTax: 15, total: 145 });
+  assert.deepEqual(totals, { subtotal: 130, discountTotal: 0, totalTax: 15, total: 145 });
 });
 
 test('existing invoices without totals are calculated without a database migration', () => {

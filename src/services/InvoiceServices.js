@@ -1,12 +1,11 @@
-import { 
-  collection, 
-  addDoc, 
-  getDocs, 
-  doc, 
-  updateDoc, 
-  deleteDoc, 
-  query, 
-  where, 
+import {
+  collection,
+  getDocs,
+  doc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
   getDoc,
   writeBatch,
   serverTimestamp
@@ -14,35 +13,23 @@ import {
 import { db } from './firebase';
 import { clientService } from './clientService';
 import { itemService } from './itemService';
-import { calculateTotals, normalizeInvoice, suggestNextNumber } from '../utils/invoiceData';
+import {
+  addDays, calculateTotals, isQuote, localDate, normalizeInvoice, roundMoney, storedStatus, suggestNextNumber, withoutDerived
+} from '../utils/invoiceData';
 import { getClientDetails, mergeClientDetails } from '../utils/clientDetails';
+import { settled } from '../utils/offline';
 
 const COLLECTION_NAME = 'invoices';
 
-export const invoiceService = {
-  // Create a new invoice
-  async createInvoice(invoiceData) {
-    try {
-      const docRef = await addDoc(collection(db, COLLECTION_NAME), {
-        ...invoiceData,
-        ...calculateTotals(invoiceData.lineItems),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      });
-      return docRef.id;
-    } catch (error) {
-      console.error('Error creating invoice:', error);
-      throw error;
-    }
-  },
+const duplicateNumberError = (number, quote) => Object.assign(
+  new Error(`${quote ? 'Quote' : 'Invoice'} number ${number} is already used. Choose a different number.`),
+  { code: 'duplicate-number' }
+);
 
-  // Get all invoices for a user
+export const invoiceService = {
   async getInvoices(userId) {
     try {
-      const q = query(
-        collection(db, COLLECTION_NAME),
-        where('userId', '==', userId)
-      );
+      const q = query(collection(db, COLLECTION_NAME), where('userId', '==', userId));
       const querySnapshot = await getDocs(q);
       const invoices = [];
       querySnapshot.forEach((doc) => {
@@ -55,31 +42,34 @@ export const invoiceService = {
     }
   },
 
-  // Get a single invoice by ID
   async getInvoiceById(invoiceId) {
     try {
-      const invoiceRef = doc(db, COLLECTION_NAME, invoiceId);
-      const docSnap = await getDoc(invoiceRef);
-      if (docSnap.exists()) {
-        return normalizeInvoice({ id: docSnap.id, ...docSnap.data() });
-      } else {
-        return null;
-      }
+      const docSnap = await getDoc(doc(db, COLLECTION_NAME, invoiceId));
+      return docSnap.exists() ? normalizeInvoice({ id: docSnap.id, ...docSnap.data() }) : null;
     } catch (error) {
       console.error('Error fetching invoice by ID:', error);
       throw error;
     }
   },
 
-  // Update an invoice
+  // Invoice numbers and quote numbers are separate sequences; each must be unique for the user.
+  async assertNumberAvailable(userId, invoiceNumber, quote, excludeId) {
+    const number = String(invoiceNumber || '').trim();
+    if (!number) throw new Error(`${quote ? 'Quote' : 'Invoice'} number is required.`);
+    const snapshot = await getDocs(query(collection(db, COLLECTION_NAME),
+      where('userId', '==', userId), where('invoiceNumber', '==', number)));
+    const taken = snapshot.docs.some(docSnap => docSnap.id !== excludeId && isQuote(docSnap.data()) === quote);
+    if (taken) throw duplicateNumberError(number, quote);
+  },
+
+  // Low-level update used for simple field changes; totals are recalculated when line items change.
   async updateInvoice(invoiceId, updateData) {
     try {
-      const invoiceRef = doc(db, COLLECTION_NAME, invoiceId);
-      await updateDoc(invoiceRef, {
-        ...updateData,
-        ...(updateData.lineItems ? calculateTotals(updateData.lineItems) : {}),
+      await settled(updateDoc(doc(db, COLLECTION_NAME, invoiceId), {
+        ...withoutDerived(updateData),
+        ...(updateData.lineItems ? calculateTotals(updateData.lineItems, updateData.discount) : {}),
         updatedAt: serverTimestamp()
-      });
+      }));
     } catch (error) {
       console.error('Error updating invoice:', error);
       throw error;
@@ -88,11 +78,16 @@ export const invoiceService = {
 
   async saveWithDetails(invoiceData, { id, saveClient = true, saveItems = true } = {}) {
     try {
+      const quote = isQuote(invoiceData);
+      const invoiceNumber = String(invoiceData.invoiceNumber || '').trim();
+      await this.assertNumberAvailable(invoiceData.userId, invoiceNumber, quote, id);
       const batch = writeBatch(db);
       const invoiceRef = id ? doc(db, COLLECTION_NAME, id) : doc(collection(db, COLLECTION_NAME));
       const data = {
-        ...invoiceData,
-        ...calculateTotals(invoiceData.lineItems),
+        ...withoutDerived(invoiceData),
+        invoiceNumber,
+        ...calculateTotals(invoiceData.lineItems, invoiceData.discount),
+        status: storedStatus(invoiceData),
         updatedAt: serverTimestamp()
       };
       delete data.id;
@@ -130,30 +125,80 @@ export const invoiceService = {
       }
       if (id) batch.update(invoiceRef, data);
       else batch.set(invoiceRef, data);
-      await batch.commit();
+      await settled(batch.commit());
       return invoiceRef.id;
     } catch (error) {
-      console.error('Error saving invoice and reusable details:', error);
+      if (error.code !== 'duplicate-number') console.error('Error saving invoice and reusable details:', error);
       throw error;
     }
   },
 
-  async convertToInvoice(invoice) {
-    const invoices = await this.getInvoices(invoice.userId);
-    const updatedData = {
-      type: 'invoice', status: 'pending',
-      invoiceNumber: suggestNextNumber(invoices),
-      ...calculateTotals(invoice.lineItems)
-    };
-    await this.updateInvoice(invoice.id, updatedData);
-    return updatedData;
+  async setPayments(invoice, payments) {
+    // Status follows the payments: paid once they cover the total, otherwise pending.
+    const status = storedStatus({ ...invoice, payments, status: 'pending' });
+    await settled(updateDoc(doc(db, COLLECTION_NAME, invoice.id), { payments, status, updatedAt: serverTimestamp() }));
+    return normalizeInvoice({ ...invoice, payments, status });
   },
 
-  // Delete an invoice
+  // A payment is { amount, date, method, note }. Returns the updated invoice.
+  async recordPayment(invoice, payment) {
+    const amount = roundMoney(payment.amount);
+    if (!(amount > 0)) throw new Error('Enter a payment amount greater than zero.');
+    // Legacy invoices marked paid without a recorded payment have no payments to add to.
+    const base = invoice.payments?.length || invoice.status !== 'paid' ? invoice.payments || [] : [];
+    return this.setPayments(invoice, [...base, {
+      id: crypto.randomUUID(), amount, date: payment.date || localDate(),
+      method: (payment.method || '').trim(), note: (payment.note || '').trim()
+    }]);
+  },
+
+  async removePayment(invoice, paymentId) {
+    return this.setPayments(invoice, (invoice.payments || []).filter(payment => payment.id !== paymentId));
+  },
+
+  // Records a payment for whatever is still owed.
+  async markPaid(invoice) {
+    const current = normalizeInvoice(invoice);
+    if (current.balanceDue <= 0) return current;
+    return this.recordPayment(current, { amount: current.balanceDue, date: localDate(), note: 'Marked paid' });
+  },
+
+  async markUnpaid(invoice) {
+    return this.setPayments({ ...invoice, status: 'pending' }, []);
+  },
+
+  // Creates a new invoice from the quote (the quote is kept and linked to it). The invoice is dated
+  // today and its due date comes from the payment terms, not from the quote's "valid until" date.
+  async convertToInvoice(quote, { paymentTerms = '', paymentInstructions = '' } = {}) {
+    if (quote.convertedInvoiceId) throw new Error(`This quote was already converted to invoice ${quote.convertedInvoiceNumber || ''}.`.replace(' .', '.'));
+    const invoices = await this.getInvoices(quote.userId);
+    const invoiceNumber = suggestNextNumber(invoices);
+    await this.assertNumberAvailable(quote.userId, invoiceNumber, false);
+    const today = localDate();
+    const source = withoutDerived(quote);
+    ['id', 'createdAt', 'updatedAt', 'convertedInvoiceId', 'convertedInvoiceNumber', 'convertedAt'].forEach(field => delete source[field]);
+    const invoiceRef = doc(collection(db, COLLECTION_NAME));
+    const batch = writeBatch(db);
+    batch.set(invoiceRef, {
+      ...source,
+      type: 'invoice', status: 'pending', invoiceNumber, date: today, dueDate: addDays(today, paymentTerms),
+      paymentInstructions: quote.paymentInstructions || paymentInstructions,
+      payments: [], quoteId: quote.id, quoteNumber: quote.invoiceNumber,
+      ...calculateTotals(quote.lineItems, quote.discount),
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+    });
+    batch.update(doc(db, COLLECTION_NAME, quote.id), {
+      convertedInvoiceId: invoiceRef.id, convertedInvoiceNumber: invoiceNumber,
+      convertedAt: serverTimestamp(), updatedAt: serverTimestamp()
+    });
+    await settled(batch.commit());
+    return { id: invoiceRef.id, invoiceNumber };
+  },
+
   async deleteInvoice(invoiceId) {
     if (!invoiceId) throw new Error('Missing invoice id to delete.');
     try {
-      await deleteDoc(doc(db, COLLECTION_NAME, invoiceId));
+      await settled(deleteDoc(doc(db, COLLECTION_NAME, invoiceId)));
     } catch (error) {
       console.error('Error deleting invoice:', error);
       throw error;

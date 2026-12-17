@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { AuthContext } from './auth';
 import { auth, googleProvider } from '../services/firebase';
 import {
   signInWithPopup,
@@ -6,12 +7,6 @@ import {
   onAuthStateChanged
 } from 'firebase/auth';
 import LoadingSpinner from '../components/LoadingSpinner';
-
-const AuthContext = createContext();
-
-export function useAuth() {
-  return useContext(AuthContext);
-}
 
 export function AuthProvider({ children }) {
   const [currentUser, setCurrentUser] = useState(null);

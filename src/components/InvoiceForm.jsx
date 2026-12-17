@@ -1,24 +1,36 @@
 import React, { useState } from 'react';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
 import { Link } from 'react-router-dom';
-import { calculateTotals, localDate, locationHistory } from '../utils/invoiceData';
+import { CURRENCIES, PAYMENT_TERMS, addDays, calculateTotals, formatMoney, localDate, locationHistory } from '../utils/invoiceData';
 import { getClientDetails } from '../utils/clientDetails';
 
-export default function InvoiceForm({ onSave, clients = [], items = [], history = [], initialData = null, suggestedNumber = '', existingNumbers = [], editing = false, saving = false }) {
+const QUOTE_VALIDITY = [
+  { value: '', label: 'Choose a validity period...' },
+  { value: '14', label: '14 days' },
+  { value: '30', label: '30 days' },
+  { value: '60', label: '60 days' },
+  { value: '90', label: '90 days' }
+];
+
+export default function InvoiceForm({ onSave, clients = [], items = [], history = [], initialData = null, suggestedNumber = '', existingNumbers = [], editing = false, saving = false, defaultTax = 0 }) {
   // Initial state for invoice fields
   const [invoice, setInvoice] = useState(() => ({
     ...initialData,
     invoiceNumber: String(initialData?.invoiceNumber || ''),
     date: initialData?.date || localDate(),
     dueDate: initialData?.dueDate || '',
-    sender: { name: '', businessName: '', address: '', phone: '', ...initialData?.sender },
+    sender: { name: '', businessName: '', address: '', phone: '', email: '', website: '', taxId: '', ...initialData?.sender },
     recipient: { name: '', address: '', email: '', ...initialData?.recipient },
     jobSite: initialData?.jobSite || '',
     lineItems: (initialData?.lineItems?.length ? initialData.lineItems : [
       { description: '', quantity: 1, unitPrice: 0, tax: 0 }
     ]).map(item => ({ building: '', unit: '', ...item, rowKey: crypto.randomUUID() })),
     notes: initialData?.notes || '',
-    status: initialData?.status === 'overdue' ? 'pending' : initialData?.status || 'pending',
+    paymentInstructions: initialData?.paymentInstructions || '',
+    currency: initialData?.currency || 'USD',
+    discount: { type: 'percent', value: '', ...initialData?.discount },
+    deposit: { type: 'percent', value: '', ...initialData?.deposit },
+    status: initialData?.status || 'pending',
   }));
   const [saveClient, setSaveClient] = useState(true);
   const [saveItems, setSaveItems] = useState(true);
@@ -67,7 +79,7 @@ export default function InvoiceForm({ onSave, clients = [], items = [], history 
       return {
         ...prev,
         lineItems: [...prev.lineItems, {
-          description: '', quantity: 1, unitPrice: 0, tax: 0,
+          description: '', quantity: 1, unitPrice: 0, tax: defaultTax,
           building: last?.building || '', unit: last?.unit || '', rowKey: crypto.randomUUID()
         }]
       };
@@ -81,18 +93,39 @@ export default function InvoiceForm({ onSave, clients = [], items = [], history 
     }));
   };
 
-  // Calculate totals
-  const { subtotal, totalTax, total } = calculateTotals(invoice.lineItems);
+  const adjustment = value => ({ type: value.type, value: Number(value.value || 0) });
+  const hasValue = value => Number(value.value || 0) > 0;
+  const money = amount => formatMoney(amount, invoice.currency);
+  const { subtotal, discountTotal, totalTax, total } = calculateTotals(invoice.lineItems, adjustment(invoice.discount));
+  const depositAmount = hasValue(invoice.deposit)
+    ? Math.min(invoice.deposit.type === 'percent' ? total * Number(invoice.deposit.value) / 100 : Number(invoice.deposit.value), total) : 0;
+  const numberTaken = existingNumbers.includes(invoice.invoiceNumber.trim());
+
+  const handleAdjustmentChange = (field, e) => {
+    const { name, value } = e.target;
+    setInvoice(prev => ({ ...prev, [field]: { ...prev[field], [name]: value } }));
+  };
+
+  // Sets the due date (or quote expiry) from a number of days after the document date.
+  const handleTermsChange = e => {
+    if (e.target.value === '') return;
+    setInvoice(prev => ({ ...prev, dueDate: addDays(prev.date, e.target.value) }));
+  };
 
   // Save handler
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || numberTaken) return;
     const lineItems = invoice.lineItems.map(item => ({
       description: item.description.trim(), quantity: Number(item.quantity), unitPrice: Number(item.unitPrice), tax: Number(item.tax || 0),
       building: (item.building || '').trim(), unit: (item.unit || '').trim()
     }));
-    onSave({ ...invoice, invoiceNumber: invoice.invoiceNumber.trim(), jobSite: invoice.jobSite.trim(), lineItems, ...calculateTotals(lineItems) }, { saveClient, saveItems });
+    const discount = hasValue(invoice.discount) ? adjustment(invoice.discount) : null;
+    const deposit = hasValue(invoice.deposit) ? adjustment(invoice.deposit) : null;
+    onSave({
+      ...invoice, invoiceNumber: invoice.invoiceNumber.trim(), jobSite: invoice.jobSite.trim(), lineItems, discount, deposit,
+      paymentInstructions: invoice.paymentInstructions.trim(), ...calculateTotals(lineItems, discount)
+    }, { saveClient, saveItems });
   };
 
   // Select existing client and autofill recipient
@@ -156,7 +189,7 @@ export default function InvoiceForm({ onSave, clients = [], items = [], history 
           <label className="form-label">{isQuote ? 'Quote Number' : 'Invoice Number'}</label>
           <input className="form-input" aria-label={isQuote ? 'Quote Number' : 'Invoice Number'} name="invoiceNumber" value={invoice.invoiceNumber} onChange={handleChange} required />
           {suggestedNumber && <p className="form-help">Suggested next: {suggestedNumber}. You can enter your own number.</p>}
-          {existingNumbers.includes(invoice.invoiceNumber.trim()) && <p role="alert">This number is already used. Check it before saving.</p>}
+          {numberTaken && <p role="alert">This number is already used by another {isQuote ? 'quote' : 'invoice'}. Choose a different number to save.</p>}
         </div>
         <div>
           <label className="form-label">Date</label>
@@ -165,9 +198,20 @@ export default function InvoiceForm({ onSave, clients = [], items = [], history 
         <div>
           <label className="form-label">{isQuote ? 'Valid Until' : 'Due Date'}</label>
           <input className="form-input" aria-label={isQuote ? 'Valid Until' : 'Due Date'} type="date" name="dueDate" min={invoice.date} value={invoice.dueDate} onChange={handleChange} />
+          <select className="form-input" aria-label={isQuote ? 'Valid for' : 'Payment terms'} value="" onChange={handleTermsChange}>
+            {(isQuote ? QUOTE_VALIDITY : [{ value: '', label: 'Set from payment terms...' }, ...PAYMENT_TERMS.slice(1)])
+              .map(term => <option key={term.value} value={term.value}>{term.label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="form-label">Currency</label>
+          <select className="form-input" aria-label="Currency" name="currency" value={invoice.currency} onChange={handleChange}>
+            {[...new Set([...CURRENCIES, invoice.currency])].map(code => <option key={code} value={code}>{code}</option>)}
+          </select>
         </div>
       </div>
       <h3 className="form-section-title">Sender Info</h3>
+      <p className="form-help">New {isQuote ? 'quotes' : 'invoices'} are filled in from your <Link to="/settings">Business Profile</Link>.</p>
       <div className="form-grid">
         <div>
           <label className="form-label">Your Name</label>
@@ -184,6 +228,18 @@ export default function InvoiceForm({ onSave, clients = [], items = [], history 
         <div>
           <label className="form-label">Phone</label>
           <input className="form-input" aria-label="Phone" name="phone" type="tel" value={invoice.sender.phone} onChange={handleSenderChange} />
+        </div>
+        <div>
+          <label className="form-label">Email</label>
+          <input className="form-input" aria-label="Sender Email" name="email" type="email" value={invoice.sender.email} onChange={handleSenderChange} />
+        </div>
+        <div>
+          <label className="form-label">Website</label>
+          <input className="form-input" aria-label="Website" name="website" value={invoice.sender.website} onChange={handleSenderChange} />
+        </div>
+        <div>
+          <label className="form-label">Tax / registration number</label>
+          <input className="form-input" aria-label="Tax number" name="taxId" value={invoice.sender.taxId} onChange={handleSenderChange} />
         </div>
       </div>
       <h3 className="form-section-title">Recipient Info</h3>
@@ -273,7 +329,7 @@ export default function InvoiceForm({ onSave, clients = [], items = [], history 
                             </div>
                             <select className="form-input" aria-label={`Saved item ${idx + 1}`} value="" onChange={e => handleSelectItem(idx, e)}>
                               <option value="">Select saved item...</option>
-                              {items.map(saved => <option key={saved.id} value={saved.id}>{saved.description} (${Number(saved.unitPrice).toFixed(2)})</option>)}
+                              {items.map(saved => <option key={saved.id} value={saved.id}>{saved.description} ({money(saved.unitPrice)})</option>)}
                             </select>
                             <textarea
                               className="form-input"
@@ -346,26 +402,53 @@ export default function InvoiceForm({ onSave, clients = [], items = [], history 
           <button type="button" className="btn-primary" onClick={addLineItem}>Add Line Item</button>
         </div>
       </div>
-      <div className="form-grid-full" style={{ marginBottom: '1em' }}>
-        <strong>Subtotal:</strong> ${subtotal.toFixed(2)}<br />
-        <strong>Tax:</strong> ${totalTax.toFixed(2)}<br />
-        <strong>Total:</strong> ${total.toFixed(2)}
+      <div className="form-grid adjustments">
+        <div>
+          <label className="form-label">Discount</label>
+          <div className="input-pair">
+            <input className="form-input" aria-label="Discount" type="number" min="0" step="0.01" name="value"
+              value={invoice.discount.value} onChange={e => handleAdjustmentChange('discount', e)} placeholder="0" />
+            <select className="form-input" aria-label="Discount type" name="type" value={invoice.discount.type} onChange={e => handleAdjustmentChange('discount', e)}>
+              <option value="percent">%</option>
+              <option value="amount">{invoice.currency}</option>
+            </select>
+          </div>
+          <span className="form-help">Taken off the subtotal before tax.</span>
+        </div>
+        <div>
+          <label className="form-label">Deposit required</label>
+          <div className="input-pair">
+            <input className="form-input" aria-label="Deposit" type="number" min="0" step="0.01" name="value"
+              value={invoice.deposit.value} onChange={e => handleAdjustmentChange('deposit', e)} placeholder="0" />
+            <select className="form-input" aria-label="Deposit type" name="type" value={invoice.deposit.type} onChange={e => handleAdjustmentChange('deposit', e)}>
+              <option value="percent">%</option>
+              <option value="amount">{invoice.currency}</option>
+            </select>
+          </div>
+          <span className="form-help">Printed on the PDF; leave blank for none.</span>
+        </div>
+      </div>
+      <div className="form-totals">
+        <div><span>Subtotal</span><span>{money(subtotal)}</span></div>
+        {discountTotal > 0 && <div><span>Discount</span><span>-{money(discountTotal)}</span></div>}
+        <div><span>Tax</span><span>{money(totalTax)}</span></div>
+        <div className="form-totals-total"><span>Total</span><span>{money(total)}</span></div>
+        {depositAmount > 0 && <div><span>Deposit required</span><span>{money(depositAmount)}</span></div>}
       </div>
       <div className="form-grid-full">
-        {!isQuote && <label className="form-label">Payment status
-          <select className="form-input" name="status" value={invoice.status} onChange={handleChange}>
-            <option value="pending">Pending / unpaid</option>
-            <option value="paid">Paid</option>
-          </select>
-          <span className="form-help">Unpaid invoices past their due date show as overdue automatically.</span>
-        </label>}
+        {!isQuote && <>
+          <p className="form-help">Record payments (deposits, part payments, or paid in full) from the invoice page after saving.</p>
+          <label className="form-label">Payment instructions</label>
+          <textarea className="form-input" aria-label="Payment instructions" name="paymentInstructions" value={invoice.paymentInstructions} onChange={handleChange} rows={3}
+            placeholder="How the client should pay you" />
+        </>}
         <label className="form-label">Notes</label>
         <textarea className="form-input" aria-label="Notes" name="notes" value={invoice.notes} onChange={handleChange} rows={3} />
       </div>
       <div className="form-actions">
         <label><input type="checkbox" checked={saveClient} onChange={e => setSaveClient(e.target.checked)} /> Save client details for reuse (append new addresses/emails)</label>
         <label><input type="checkbox" checked={saveItems} onChange={e => setSaveItems(e.target.checked)} /> Save new items for reuse</label>
-        <button type="submit" disabled={saving} className="btn-primary">{saving ? 'Saving...' : isQuote ? 'Save Quote' : 'Save Invoice'}</button>
+        <button type="submit" disabled={saving || numberTaken} className="btn-primary">{saving ? 'Saving...' : isQuote ? 'Save Quote' : 'Save Invoice'}</button>
       </div>
       </fieldset>
     </form>

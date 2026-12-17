@@ -52,6 +52,15 @@ export const addDoc = async (col, data) => {
   return ref;
 };
 export const deleteDoc = async ref => { maybeFail('deleteDoc'); table(ref.collection).delete(ref.id); };
+export const initializeFirestore = () => ({});
+export const persistentLocalCache = () => ({});
+export const persistentMultipleTabManager = () => ({});
+// Transactions run their reads and writes immediately; the mock has no concurrent writers.
+export const runTransaction = async (_db, fn) => fn({
+  get: getDoc,
+  set: (ref, data, options) => setDoc(ref, data, options),
+  update: (ref, data) => updateDoc(ref, data)
+});
 export const writeBatch = () => {
   const ops = [];
   return {

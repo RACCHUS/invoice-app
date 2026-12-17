@@ -12,12 +12,90 @@ export const localDate = (date = new Date()) => {
   return `${year}-${month}-${day}`;
 };
 
-export function calculateTotals(lineItems = []) {
-  const subtotal = lineItems.reduce((sum, item) => sum + Number(item.quantity) * Number(item.unitPrice), 0);
-  const totalTax = lineItems.reduce((sum, item) =>
-    sum + Number(item.quantity) * Number(item.unitPrice) * Number(item.tax || 0) / 100, 0);
-  return { subtotal, totalTax, total: subtotal + totalTax };
+const parseDate = value => {
+  const [year, month, day] = String(value).split('-').map(Number);
+  return new Date(year, month - 1, day);
+};
+
+export const addDays = (value, days) => {
+  if (!value || days === '' || days === null || days === undefined || Number.isNaN(Number(days))) return '';
+  const date = parseDate(value);
+  date.setDate(date.getDate() + Number(days));
+  return localDate(date);
+};
+
+export const daysBetween = (from, to) => (from && to
+  ? Math.round((parseDate(to) - parseDate(from)) / 86400000) : null);
+
+export const PAYMENT_TERMS = [
+  { value: '', label: 'No default due date' },
+  { value: '0', label: 'Due on receipt' },
+  { value: '7', label: 'Net 7 (7 days)' },
+  { value: '14', label: 'Net 14' },
+  { value: '15', label: 'Net 15' },
+  { value: '30', label: 'Net 30' },
+  { value: '45', label: 'Net 45' },
+  { value: '60', label: 'Net 60' }
+];
+
+export const FREQUENCIES = {
+  weekly: 'Weekly',
+  biweekly: 'Every 2 weeks',
+  monthly: 'Monthly',
+  quarterly: 'Every 3 months',
+  yearly: 'Yearly'
+};
+
+// Next occurrence after `value`. Monthly schedules keep their anchor day (the 31st falls back to the
+// last day of shorter months, then returns to the 31st) instead of drifting earlier each month.
+export function addPeriod(value, frequency, anchorDay = parseDate(value).getDate()) {
+  if (frequency === 'weekly') return addDays(value, 7);
+  if (frequency === 'biweekly') return addDays(value, 14);
+  const months = { monthly: 1, quarterly: 3, yearly: 12 }[frequency];
+  if (!months) throw new Error(`Unknown frequency: ${frequency}`);
+  const date = parseDate(value);
+  const target = new Date(date.getFullYear(), date.getMonth() + months, 1);
+  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(anchorDay, lastDay));
+  return localDate(target);
 }
+
+// Money is rounded to cents at each total so sums match what is printed.
+export const roundMoney = value => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+
+export const CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'AUD', 'NZD', 'JMD', 'TTD', 'GYD', 'BBD', 'BSD', 'XCD', 'MXN', 'INR', 'ZAR', 'NGN', 'PHP'];
+
+export const formatMoney = (amount, currency = 'USD') => {
+  try {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency: currency || 'USD', currencyDisplay: 'narrowSymbol' })
+      .format(roundMoney(amount));
+  } catch {
+    return `${currency} ${roundMoney(amount).toFixed(2)}`;
+  }
+};
+
+// An adjustment is { type: 'percent' | 'amount', value }. It never exceeds the base it applies to.
+export function adjustmentAmount(base, adjustment) {
+  const value = Number(adjustment?.value || 0);
+  if (!value || base <= 0) return 0;
+  const amount = adjustment.type === 'percent' ? base * value / 100 : value;
+  return roundMoney(Math.min(Math.max(amount, 0), base));
+}
+
+// The discount comes off the subtotal before tax, so each line's tax shrinks in proportion.
+export function calculateTotals(lineItems = [], discount = null) {
+  const subtotal = roundMoney(lineItems.reduce((sum, item) => sum + Number(item.quantity) * Number(item.unitPrice), 0));
+  const lineTax = lineItems.reduce((sum, item) =>
+    sum + Number(item.quantity) * Number(item.unitPrice) * Number(item.tax || 0) / 100, 0);
+  const discountTotal = adjustmentAmount(subtotal, discount);
+  const ratio = subtotal > 0 ? discountTotal / subtotal : 0;
+  const totalTax = roundMoney(lineTax * (1 - ratio));
+  return { subtotal, discountTotal, totalTax, total: roundMoney(subtotal - discountTotal + totalTax) };
+}
+
+export const lineTotal = item => roundMoney(Number(item.quantity) * Number(item.unitPrice) * (1 + Number(item.tax || 0) / 100));
+
+export const sumPayments = payments => roundMoney((payments || []).reduce((sum, payment) => sum + Number(payment.amount || 0), 0));
 
 export function normalizeInvoice(invoice) {
   const lineItems = invoice.lineItems?.map(item => ({
@@ -26,15 +104,45 @@ export function normalizeInvoice(invoice) {
     unitPrice: Number(item.unitPrice),
     tax: Number(item.tax || 0)
   }));
-  const status = isQuote(invoice) ? 'quote' : invoice.status === 'paid' ? 'paid'
+  const totals = lineItems ? calculateTotals(lineItems, invoice.discount) : {};
+  const total = totals.total ?? Number(invoice.total || 0);
+  const payments = invoice.payments || [];
+  // Invoices marked paid before payments were recorded count as paid in full.
+  const amountPaid = payments.length ? sumPayments(payments) : invoice.status === 'paid' ? total : 0;
+  const balanceDue = roundMoney(total - amountPaid);
+  const settled = payments.length ? balanceDue <= 0 && (total > 0 || invoice.status === 'paid') : invoice.status === 'paid';
+  const status = isQuote(invoice) ? 'quote' : settled ? 'paid'
     : invoice.dueDate && invoice.dueDate < localDate() ? 'overdue'
+    : amountPaid > 0 ? 'partial'
     : 'pending';
   return {
     ...invoice,
     status,
-    ...(lineItems ? { lineItems, ...calculateTotals(lineItems) } : {})
+    ...(lineItems ? { lineItems, ...totals } : {}),
+    amountPaid: isQuote(invoice) ? 0 : amountPaid,
+    balanceDue: isQuote(invoice) ? total : balanceDue,
+    depositDue: adjustmentAmount(total, invoice.deposit)
   };
 }
+
+// The status written to the database: only quote, paid, or pending. Overdue and partial are derived on read.
+export const storedStatus = invoice => {
+  if (isQuote(invoice)) return 'quote';
+  return normalizeInvoice(invoice).status === 'paid' ? 'paid' : 'pending';
+};
+
+// Fields computed on read that should not be written back.
+export const DERIVED_FIELDS = ['amountPaid', 'balanceDue', 'depositDue'];
+export const withoutDerived = data => {
+  const copy = { ...data };
+  DERIVED_FIELDS.forEach(field => delete copy[field]);
+  return copy;
+};
+
+export const statusLabel = invoice => {
+  if (isQuote(invoice)) return invoice.convertedInvoiceId ? 'Converted' : 'Quote';
+  return { paid: 'Paid', overdue: 'Overdue', partial: 'Partly paid', pending: 'Unpaid' }[invoice.status] || 'Unpaid';
+};
 
 const prefixed = (value, pattern, word) => {
   const text = String(value || '').trim();

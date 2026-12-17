@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { itemService } from '../services/itemService';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/auth';
 import { friendlyError } from '../utils/errors';
 
 function EditItemModal({ item, onSave, onClose }) {

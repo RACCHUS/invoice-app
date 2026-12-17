@@ -12,8 +12,15 @@ A modern, responsive invoice management application built with React and Firebas
 - **Client Management**: Add and manage clients with multiple labeled building/mailing addresses and email contacts
 - **Saved Items**: Add/edit reusable descriptions, prices, and tax rates from the Items navigation link
 - **Invoice Number Suggestions**: Suggest the next saved number while preserving prefixes and zero padding; manual entry remains available
-- **Payment Tracking**: Mark invoices paid or unpaid from the list or detail view, or edit their payment status
-- **PDF Export**: High-quality PDF generation with optimized file sizes
+- **Business Profile & Letterhead**: Save your business details once and add a logo or a full letterhead image (plus an optional footer image) that prints on every PDF; set default currency, payment terms, tax rate, payment instructions, and notes
+- **Payment Tracking**: Record deposits and part payments, see the balance due, or mark invoices paid/unpaid in one click; unpaid invoices past their due date show as overdue
+- **Discounts & Deposits**: Percent or fixed discounts (taken off before tax) and deposit requests on quotes and invoices
+- **Unique Numbering**: Invoice and quote numbers can't be reused
+- **Quote Conversion**: Converting a quote creates a new invoice dated today (due date from your payment terms) and keeps the quote linked to it
+- **Repeating Invoices**: Repeat any invoice weekly, every 2 weeks, monthly, quarterly, or yearly; due copies are created with the next number when you open the app
+- **Reports & Export**: Invoiced, collected, tax, and outstanding by month and by client, with invoice and payment CSV exports for your accountant
+- **Works Offline**: Data is cached on the device; changes made without signal sync when you reconnect
+- **PDF Export**: Compact text-based PDFs with your letterhead, a PAID stamp on paid invoices, and multi-currency amounts
 - **Modern UI**: Clean, professional interface with Tailwind CSS
 - **Responsive**: Works great on desktop and mobile
 - **Firebase Integration**: Real-time data sync

@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import InvoiceForm from './InvoiceForm';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/auth';
+import { useProfile } from '../contexts/profile';
 import { invoiceService } from '../services/InvoiceServices';
 import { clientService } from '../services/clientService';
 import { itemService } from '../services/itemService';
-import { isQuote, suggestNextNumber } from '../utils/invoiceData';
+import { senderFromProfile } from '../services/profileService';
+import { addDays, isQuote, localDate, suggestNextNumber } from '../utils/invoiceData';
 import { getClientDetails } from '../utils/clientDetails';
+import { friendlyError } from '../utils/errors';
 
 export default function DocumentEditor({ type = 'invoice', editing = false }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const { currentUser } = useAuth();
+  const { profile, loading: profileLoading } = useProfile();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -20,6 +24,7 @@ export default function DocumentEditor({ type = 'invoice', editing = false }) {
   const readyData = data?.editorKey === editorKey ? data : null;
 
   useEffect(() => {
+    if (profileLoading) return;
     let active = true;
     async function load() {
       try {
@@ -36,12 +41,22 @@ export default function DocumentEditor({ type = 'invoice', editing = false }) {
         const savedClient = document && clients.find(client =>
           client.name === document.recipient?.name && getClientDetails(client, 'emails').some(detail =>
             detail.value.toLowerCase() === document.recipient?.email?.toLowerCase()));
+        // New documents start from the business profile; without one, from the most recent sender.
+        const sender = profile.businessName?.trim() ? senderFromProfile(profile)
+          : invoices.find(invoice => invoice.sender?.businessName)?.sender;
+        const today = localDate();
         if (active) setData({
           editorKey: `${currentUser.uid}-${type}-${editing ? id : 'new'}`,
           clients, items, invoices, suggestedNumber,
           initialData: document ? { ...document, clientId: document.clientId || savedClient?.id || '' } : {
             invoiceNumber: suggestedNumber,
-            sender: invoices.find(invoice => invoice.sender?.businessName)?.sender,
+            sender,
+            date: today,
+            dueDate: type === 'quote' ? '' : addDays(today, profile.paymentTerms),
+            currency: profile.currency || 'USD',
+            notes: profile.defaultNotes || '',
+            paymentInstructions: type === 'quote' ? '' : profile.paymentInstructions || '',
+            lineItems: [{ description: '', quantity: 1, unitPrice: 0, tax: Number(profile.defaultTax || 0) }],
             type, status: type === 'quote' ? 'quote' : 'pending'
           }
         });
@@ -52,20 +67,20 @@ export default function DocumentEditor({ type = 'invoice', editing = false }) {
     }
     load();
     return () => { active = false; };
-  }, [currentUser.uid, editing, id, type]);
+  }, [currentUser.uid, editing, id, type, profile, profileLoading]);
 
   async function handleSave(invoice, options) {
     setSaving(true);
     setError('');
     try {
-      await invoiceService.saveWithDetails({
+      const savedId = await invoiceService.saveWithDetails({
         ...invoice, userId: currentUser.uid, type,
         status: type === 'quote' ? 'quote' : invoice.status
       }, { ...options, id: editing ? id : undefined });
-      navigate(editing ? `${basePath}/${id}` : basePath);
+      navigate(`${basePath}/${savedId}`);
     } catch (error) {
-      console.error('Error saving document:', error);
-      setError(`Nothing was saved. ${error.message}`);
+      setError(error.code === 'duplicate-number' ? error.message : `Nothing was saved. ${friendlyError('save', error)}`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setSaving(false);
     }
@@ -83,6 +98,7 @@ export default function DocumentEditor({ type = 'invoice', editing = false }) {
         items={readyData.items}
         initialData={readyData.initialData}
         suggestedNumber={readyData.suggestedNumber}
+        defaultTax={Number(profile.defaultTax || 0)}
         history={readyData.invoices.filter(invoice => invoice.id !== id)}
         existingNumbers={readyData.invoices.filter(invoice => invoice.id !== id && isQuote(invoice) === (type === 'quote')).map(invoice => String(invoice.invoiceNumber))}
         editing={editing}

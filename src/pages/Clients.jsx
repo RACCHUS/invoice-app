@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { clientService } from '../services/clientService';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/auth';
 import ClientForm from '../components/clientForm';
 import { getClientDetails } from '../utils/clientDetails';
 import { friendlyError } from '../utils/errors';

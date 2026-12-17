@@ -1,241 +1,122 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/auth';
+import { useProfile } from '../contexts/profile';
 import { invoiceService } from '../services/InvoiceServices';
-import { isQuote } from '../utils/invoiceData';
+import { formatMoney, isQuote, localDate, statusLabel } from '../utils/invoiceData';
+import { currencyOf, monthStart, summarize, yearStart } from '../utils/reports';
 import { formatDate } from '../utils/formatters';
+import { friendlyError } from '../utils/errors';
+
+function StatCard({ label, value, detail, tone, to }) {
+  return (
+    <Link to={to} className={`card stat-card ${tone}`}>
+      <p className="stat-label">{label}</p>
+      <p className="stat-value">{value}</p>
+      {detail && <p className="stat-detail">{detail}</p>}
+    </Link>
+  );
+}
+
+const QUICK_ACTIONS = [
+  ['/invoices/new', 'Create invoice'],
+  ['/quotes/new', 'Create quote'],
+  ['/invoices', 'All invoices'],
+  ['/clients', 'Clients'],
+  ['/reports', 'Reports & export'],
+  ['/settings', 'Business profile']
+];
 
 export default function Dashboard() {
-  const [invoices, setInvoices] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [stats, setStats] = useState({
-    totalInvoices: 0,
-    paidInvoices: 0,
-    pendingInvoices: 0,
-    totalAmount: 0
-  });
-
   const { currentUser } = useAuth();
+  const { profile, loading: profileLoading } = useProfile();
+  const [state, setState] = useState({ uid: null, invoices: [], error: '' });
+  const loading = state.uid !== currentUser.uid;
 
   useEffect(() => {
-    fetchInvoices();
-  }, [currentUser]);
-
-  const fetchInvoices = async () => {
-    try {
-      setLoading(true);
-      const fetchedInvoices = (await invoiceService.getInvoices(currentUser.uid)).filter(invoice => !isQuote(invoice));
-      setInvoices(fetchedInvoices);
-      
-      // Calculate stats
-      const totalInvoices = fetchedInvoices.length;
-      const paidInvoices = fetchedInvoices.filter(inv => inv.status === 'paid').length;
-      const pendingInvoices = fetchedInvoices.filter(inv => inv.status === 'pending').length;
-      const totalAmount = fetchedInvoices.reduce((sum, inv) => sum + (inv.total || 0), 0);
-      
-      setStats({
-        totalInvoices,
-        paidInvoices,
-        pendingInvoices,
-        totalAmount
+    let active = true;
+    invoiceService.getInvoices(currentUser.uid)
+      .then(all => active && setState({ uid: currentUser.uid, invoices: all.filter(invoice => !isQuote(invoice)), error: '' }))
+      .catch(error => {
+        console.error('Error fetching invoices:', error);
+        if (active) setState({ uid: currentUser.uid, invoices: [], error: friendlyError('load your invoices', error) });
       });
-    } catch (error) {
-      console.error('Error fetching invoices:', error);
-      setError(`Failed to load invoices: ${error.message}`);
-    } finally {
-      setLoading(false);
-    }
-  };
+    return () => { active = false; };
+  }, [currentUser.uid]);
 
-  const formatCurrency = (amount) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD'
-    }).format(amount);
-  };
+  if (loading) return <div className="centered-screen"><div className="loading-container"><div className="spinner"></div><p className="loading-text">Loading dashboard...</p></div></div>;
 
-  if (loading) {
-    return (
-      <div style={{ minHeight: '100vh', background: '#f6f8fa', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <div style={{ textAlign: 'center' }}>
-          <div style={{ width: 48, height: 48, border: '4px solid #2563eb', borderTop: '4px solid transparent', borderRadius: '50%', margin: '0 auto', animation: 'spin 1s linear infinite' }}></div>
-          <p style={{ marginTop: 16, color: '#4b5563' }}>Loading dashboard...</p>
-        </div>
-      </div>
-    );
-  }
+  const currency = profile.currency || 'USD';
+  const money = amount => formatMoney(amount, currency);
+  const invoices = state.invoices.filter(invoice => currencyOf(invoice, currency) === currency);
+  const otherCurrencies = state.invoices.length - invoices.length;
+  const today = localDate();
+  const thisMonth = summarize(invoices, { from: monthStart(today), to: today });
+  const thisYear = summarize(invoices, { from: yearStart(today), to: today });
+  const recent = [...state.invoices].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 6);
 
   return (
-    <div className="container">
-      {error && <p role="alert">{error}</p>}
+    <div className="container wide">
+      {state.error && <p role="alert">{state.error}</p>}
       <h1 className="page-title">Dashboard</h1>
-      {/* Main Content */}
-      <main>
-        {/* Stats Cards */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 24, marginBottom: 32 }}>
-          <div className="card">
-            <div style={{ display: 'flex', alignItems: 'center' }}>
-              <div style={{ padding: 12, borderRadius: '50%', background: '#dbeafe', color: '#2563eb', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg style={{ width: 24, height: 24 }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-              </div>
-              <div style={{ marginLeft: 16 }}>
-                <p style={{ fontSize: 15, color: '#6b7280', margin: 0 }}>Total Invoices</p>
-                <p style={{ fontSize: 24, fontWeight: 600, color: '#1a202c', margin: 0 }}>{stats.totalInvoices}</p>
-              </div>
-            </div>
+      {!profileLoading && !profile.businessName?.trim() && (
+        <div className="card setup-card">
+          <div>
+            <strong>Set up your business profile</strong>
+            <p className="form-help">Add your business details, logo or letterhead, payment instructions, and default terms once, and every new invoice uses them.</p>
           </div>
-          <div className="card">
-            <div style={{ display: 'flex', alignItems: 'center' }}>
-              <div style={{ padding: 12, borderRadius: '50%', background: '#bbf7d0', color: '#22c55e', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg style={{ width: 24, height: 24 }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
-                </svg>
-              </div>
-              <div style={{ marginLeft: 16 }}>
-                <p style={{ fontSize: 15, color: '#6b7280', margin: 0 }}>Paid Invoices</p>
-                <p style={{ fontSize: 24, fontWeight: 600, color: '#1a202c', margin: 0 }}>{stats.paidInvoices}</p>
-              </div>
-            </div>
-          </div>
-          <div className="card">
-            <div style={{ display: 'flex', alignItems: 'center' }}>
-              <div style={{ padding: 12, borderRadius: '50%', background: '#fef9c3', color: '#eab308', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg style={{ width: 24, height: 24 }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-              </div>
-              <div style={{ marginLeft: 16 }}>
-                <p style={{ fontSize: 15, color: '#6b7280', margin: 0 }}>Pending Invoices</p>
-                <p style={{ fontSize: 24, fontWeight: 600, color: '#1a202c', margin: 0 }}>{stats.pendingInvoices}</p>
-              </div>
-            </div>
-          </div>
-          <div className="card">
-            <div style={{ display: 'flex', alignItems: 'center' }}>
-              <div style={{ padding: 12, borderRadius: '50%', background: '#ede9fe', color: '#a21caf', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg style={{ width: 24, height: 24 }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1" />
-                </svg>
-              </div>
-              <div style={{ marginLeft: 16 }}>
-                <p style={{ fontSize: 15, color: '#6b7280', margin: 0 }}>Total Amount</p>
-                <p style={{ fontSize: 24, fontWeight: 600, color: '#1a202c', margin: 0 }}>{formatCurrency(stats.totalAmount)}</p>
-              </div>
-            </div>
-          </div>
+          <Link to="/settings" className="btn-primary">Set up profile</Link>
         </div>
+      )}
+      <div className="stat-grid">
+        <StatCard to="/invoices" tone="blue" label="Outstanding" value={money(thisYear.outstanding)}
+          detail={`${thisYear.outstandingCount} unpaid invoice${thisYear.outstandingCount === 1 ? '' : 's'}`} />
+        <StatCard to="/invoices" tone="red" label="Overdue" value={money(thisYear.overdue)}
+          detail={`${thisYear.overdueCount} overdue invoice${thisYear.overdueCount === 1 ? '' : 's'}`} />
+        <StatCard to="/reports" tone="green" label="Collected this month" value={money(thisMonth.collected)}
+          detail={`${money(thisYear.collected)} this year`} />
+        <StatCard to="/reports" tone="purple" label="Invoiced this year" value={money(thisYear.invoiced)}
+          detail={`${thisYear.invoiceCount} invoice${thisYear.invoiceCount === 1 ? '' : 's'}`} />
+      </div>
+      {otherCurrencies > 0 && <p className="form-help">Totals are in {currency} and leave out {otherCurrencies} invoice{otherCurrencies === 1 ? '' : 's'} in other currencies (see Reports).</p>}
 
-        {/* Quick Actions */}
-        <div className="card" style={{ marginBottom: 32 }}>
-          <div style={{ padding: 24 }}>
-            <h2 style={{ fontSize: 18, fontWeight: 600, color: '#1a202c', marginBottom: 16 }}>Quick Actions</h2>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
-              <Link to="/invoices/new" style={{ display: 'flex', alignItems: 'center', padding: 16, border: '2px dashed #d1d5db', borderRadius: 12, textDecoration: 'none', color: '#1a202c', background: '#f9fafb', transition: 'border 0.2s, background 0.2s' }}>
-                <div style={{ display: 'flex', alignItems: 'center' }}>
-                  <div style={{ padding: 8, background: '#dbeafe', borderRadius: 8 }}>
-                    <svg style={{ width: 20, height: 20, color: '#2563eb' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
-                    </svg>
-                  </div>
-                  <span style={{ marginLeft: 12, fontSize: 15, fontWeight: 500 }}>Create New Invoice</span>
-                </div>
-              </Link>
-              <Link to="/invoices" style={{ display: 'flex', alignItems: 'center', padding: 16, border: '2px dashed #d1d5db', borderRadius: 12, textDecoration: 'none', color: '#1a202c', background: '#f9fafb', transition: 'border 0.2s, background 0.2s' }}>
-                <div style={{ display: 'flex', alignItems: 'center' }}>
-                  <div style={{ padding: 8, background: '#bbf7d0', borderRadius: 8 }}>
-                    <svg style={{ width: 20, height: 20, color: '#22c55e' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                    </svg>
-                  </div>
-                  <span style={{ marginLeft: 12, fontSize: 15, fontWeight: 500 }}>View All Invoices</span>
-                </div>
-              </Link>
-              <Link to="/clients" style={{ display: 'flex', alignItems: 'center', padding: 16, border: '2px dashed #d1d5db', borderRadius: 12, textDecoration: 'none', color: '#1a202c', background: '#f9fafb', transition: 'border 0.2s, background 0.2s' }}>
-                <div style={{ display: 'flex', alignItems: 'center' }}>
-                  <div style={{ padding: 8, background: '#ede9fe', borderRadius: 8 }}>
-                    <svg style={{ width: 20, height: 20, color: '#a21caf' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-                    </svg>
-                  </div>
-                  <span style={{ marginLeft: 12, fontSize: 15, fontWeight: 500 }}>Manage Clients</span>
-                </div>
-              </Link>
-              <Link to="/quotes/new" style={{ display: 'flex', alignItems: 'center', padding: 16, border: '2px dashed #d1d5db', borderRadius: 12, textDecoration: 'none', color: '#1a202c', background: '#f9fafb', transition: 'border 0.2s, background 0.2s' }}>
-                <div style={{ display: 'flex', alignItems: 'center' }}>
-                  <div style={{ padding: 8, background: '#fef9c3', borderRadius: 8 }}>
-                    <svg style={{ width: 20, height: 20, color: '#eab308' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
-                    </svg>
-                  </div>
-                  <span style={{ marginLeft: 12, fontSize: 15, fontWeight: 500 }}>Create New Quote</span>
-                </div>
-              </Link>
-              <Link to="/quotes" style={{ display: 'flex', alignItems: 'center', padding: 16, border: '2px dashed #d1d5db', borderRadius: 12, textDecoration: 'none', color: '#1a202c', background: '#f9fafb', transition: 'border 0.2s, background 0.2s' }}>
-                <div style={{ display: 'flex', alignItems: 'center' }}>
-                  <div style={{ padding: 8, background: '#fef9c3', borderRadius: 8 }}>
-                    <svg style={{ width: 20, height: 20, color: '#eab308' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                    </svg>
-                  </div>
-                  <span style={{ marginLeft: 12, fontSize: 15, fontWeight: 500 }}>View All Quotes</span>
-                </div>
-              </Link>
-            </div>
-          </div>
+      <div className="card">
+        <h2 className="section-title">Quick actions</h2>
+        <div className="quick-actions">
+          {QUICK_ACTIONS.map(([to, label]) => <Link key={to} to={to} className="quick-action">{label}</Link>)}
         </div>
+      </div>
 
-        {/* Recent Invoices */}
-        <div className="card">
-          <div style={{ padding: 24 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <h2 style={{ fontSize: 18, fontWeight: 600, color: '#1a202c' }}>Recent Invoices</h2>
-              <Link to="/invoices" style={{ color: '#2563eb', fontSize: 15, fontWeight: 500, textDecoration: 'none' }}>View All</Link>
-            </div>
-            
-            {invoices.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '3em 0' }}>
-                <svg style={{ width: 48, height: 48, color: '#9ca3af', margin: '0 auto 1em' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                <p style={{ color: '#6b7280', marginBottom: 16 }}>No invoices yet</p>
-                <Link to="/invoices/new" className="btn-primary">Create Your First Invoice</Link>
-              </div>
-            ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                  <thead style={{ background: '#f3f4f6' }}>
-                    <tr>
-                      <th style={{ padding: '12px 24px', textAlign: 'left', fontSize: 13, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1 }}>Invoice #</th>
-                      <th style={{ padding: '12px 24px', textAlign: 'left', fontSize: 13, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1 }}>Client</th>
-                      <th style={{ padding: '12px 24px', textAlign: 'left', fontSize: 13, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1 }}>Amount</th>
-                      <th style={{ padding: '12px 24px', textAlign: 'left', fontSize: 13, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1 }}>Status</th>
-                      <th style={{ padding: '12px 24px', textAlign: 'left', fontSize: 13, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1 }}>Date</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {invoices.slice(0, 5).map((invoice) => (
-                      <tr key={invoice.id} style={{ background: '#fff', borderBottom: '1px solid #e5e7eb', transition: 'background 0.2s' }}>
-                        <td style={{ padding: '16px 24px', fontWeight: 600, color: '#1a202c' }}><Link to={`/invoices/${invoice.id}`}>#{invoice.invoiceNumber || invoice.id.slice(-6)}</Link></td>
-                        <td style={{ padding: '16px 24px', color: '#1a202c' }}>{invoice.recipient?.name || invoice.clientName || 'Unknown Client'}</td>
-                        <td style={{ padding: '16px 24px', color: '#1a202c' }}>{formatCurrency(invoice.total || 0)}</td>
-                        <td style={{ padding: '16px 24px' }}>
-                          <span style={{ display: 'inline-block', padding: '4px 12px', fontSize: 13, fontWeight: 600, borderRadius: 12, background: invoice.status === 'paid' ? '#bbf7d0' : invoice.status === 'pending' ? '#fef9c3' : '#fee2e2', color: invoice.status === 'paid' ? '#15803d' : invoice.status === 'pending' ? '#b45309' : '#b91c1c' }}>
-                            {invoice.status || 'pending'}
-                          </span>
-                        </td>
-                        <td style={{ padding: '16px 24px', color: '#6b7280' }}>{invoice.createdAt ? formatDate(invoice.createdAt) : 'N/A'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+      <div className="card">
+        <div className="section-header">
+          <h2 className="section-title">Recent invoices</h2>
+          <Link to="/invoices">View all</Link>
         </div>
-      </main>
+        {recent.length === 0 ? (
+          <div className="table-empty">
+            <p className="table-empty-text">No invoices yet</p>
+            <Link to="/invoices/new" className="btn-primary">Create your first invoice</Link>
+          </div>
+        ) : (
+          <div className="table-responsive">
+            <table className="invoice-table">
+              <thead><tr><th>Invoice #</th><th>Client</th><th>Total</th><th>Balance</th><th>Status</th><th>Date</th></tr></thead>
+              <tbody>
+                {recent.map(invoice => (
+                  <tr key={invoice.id}>
+                    <td data-label="Invoice #"><Link to={`/invoices/${invoice.id}`}>#{invoice.invoiceNumber || invoice.id.slice(-6)}</Link></td>
+                    <td data-label="Client">{invoice.recipient?.name || invoice.clientName || 'Unknown client'}</td>
+                    <td data-label="Total">{formatMoney(invoice.total, currencyOf(invoice, currency))}</td>
+                    <td data-label="Balance">{formatMoney(invoice.status === 'paid' ? 0 : invoice.balanceDue, currencyOf(invoice, currency))}</td>
+                    <td data-label="Status"><span className={`status-badge ${invoice.status}`}>{statusLabel(invoice)}</span></td>
+                    <td data-label="Date">{formatDate(invoice.date || invoice.createdAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

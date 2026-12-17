@@ -1,6 +1,7 @@
 rules_version = '2';
 
-// Each invoice/quote, client, and item belongs to the signed-in user in its userId field.
+// Each invoice/quote, client, item, and recurring schedule belongs to the signed-in user in its userId field.
+// Each user has one business profile at profiles/{their uid}.
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
@@ -12,13 +13,23 @@ service cloud.firestore {
     function ownsIncoming() {
       return signedIn() && request.resource.data.userId == request.auth.uid;
     }
+    function userCollection(collection) {
+      return collection in ['invoices', 'clients', 'items', 'recurring'];
+    }
 
     match /{collection}/{docId} {
       // Deletes have no incoming document, so they check the stored owner.
       // Updates must be by the current owner and cannot hand the document to another user.
-      allow read, delete: if collection in ['invoices', 'clients', 'items'] && ownsExisting();
-      allow create: if collection in ['invoices', 'clients', 'items'] && ownsIncoming();
-      allow update: if collection in ['invoices', 'clients', 'items'] && ownsExisting() && ownsIncoming();
+      allow read, delete: if userCollection(collection) && ownsExisting();
+      allow create: if userCollection(collection) && ownsIncoming();
+      allow update: if userCollection(collection) && ownsExisting() && ownsIncoming();
+    }
+
+    // The profile holds the letterhead images as data URLs; the 1 MiB document limit caps its size.
+    match /profiles/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid && request.resource.data.userId == uid;
+      allow delete: if signedIn() && request.auth.uid == uid;
     }
   }
 }

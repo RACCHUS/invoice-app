@@ -1,24 +1,61 @@
-import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider, useAuth } from './contexts/AuthContext';
-import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
-import Invoices from './pages/Invoices';
-import InvoiceCreate from './pages/InvoiceCreate';
-import InvoiceView from './pages/InvoiceView';
-import InvoiceEdit from './pages/InvoiceEdit';
-import Clients from './pages/Clients';
-import Items from './pages/Items';
-import Quotes from './pages/Quotes';
-import QuoteCreate from './pages/QuoteCreate';
-import QuoteView from './pages/QuoteView';
-import QuoteEdit from './pages/QuoteEdit';
+import React, { lazy, Suspense } from 'react';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { AuthProvider } from './contexts/AuthContext';
+import { useAuth } from './contexts/auth';
+import { ProfileProvider } from './contexts/ProfileContext';
+import ErrorBoundary from './components/ErrorBoundary';
 import Layout from './layouts/Layout';
+import Login from './pages/Login';
 import './styles/global.css';
 
-function ProtectedRoute({ children }) {
+// Screens load on demand so the first page opens faster (the PDF library is only fetched when needed).
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Invoices = lazy(() => import('./pages/Invoices'));
+const Quotes = lazy(() => import('./pages/Quotes'));
+const InvoiceCreate = lazy(() => import('./pages/InvoiceCreate'));
+const InvoiceEdit = lazy(() => import('./pages/InvoiceEdit'));
+const QuoteCreate = lazy(() => import('./pages/QuoteCreate'));
+const QuoteEdit = lazy(() => import('./pages/QuoteEdit'));
+const DocumentView = lazy(() => import('./pages/DocumentView'));
+const Clients = lazy(() => import('./pages/Clients'));
+const Items = lazy(() => import('./pages/Items'));
+const Reports = lazy(() => import('./pages/Reports'));
+const Recurring = lazy(() => import('./pages/Recurring'));
+const Settings = lazy(() => import('./pages/Settings'));
+
+const Loading = () => <div className="centered-screen"><div className="spinner"></div></div>;
+
+function ProtectedRoutes() {
   const { currentUser } = useAuth();
-  return currentUser ? <Layout>{children}</Layout> : <Navigate to="/login" />;
+  const location = useLocation();
+  if (!currentUser) return <Navigate to="/login" />;
+  return (
+    <ProfileProvider>
+      <Layout>
+        <ErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<Loading />}>
+            <Routes>
+              <Route path="/dashboard" element={<Dashboard />} />
+              <Route path="/invoices" element={<Invoices />} />
+              <Route path="/invoices/new" element={<InvoiceCreate />} />
+              <Route path="/invoices/:id" element={<DocumentView type="invoice" />} />
+              <Route path="/invoices/:id/edit" element={<InvoiceEdit />} />
+              <Route path="/quotes" element={<Quotes />} />
+              <Route path="/quotes/new" element={<QuoteCreate />} />
+              <Route path="/quotes/:id" element={<DocumentView type="quote" />} />
+              <Route path="/quotes/:id/edit" element={<QuoteEdit />} />
+              <Route path="/clients" element={<Clients />} />
+              <Route path="/items" element={<Items />} />
+              <Route path="/recurring" element={<Recurring />} />
+              <Route path="/reports" element={<Reports />} />
+              <Route path="/settings" element={<Settings />} />
+              <Route path="*" element={<Navigate to="/dashboard" />} />
+            </Routes>
+          </Suspense>
+        </ErrorBoundary>
+      </Layout>
+    </ProfileProvider>
+  );
 }
 
 function App() {
@@ -28,95 +65,7 @@ function App() {
         <div className="App">
           <Routes>
             <Route path="/login" element={<Login />} />
-            <Route 
-              path="/dashboard" 
-              element={
-                <ProtectedRoute>
-                  <Dashboard />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/invoices" 
-              element={
-                <ProtectedRoute>
-                  <Invoices />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/invoices/new" 
-              element={
-                <ProtectedRoute>
-                  <InvoiceCreate />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/invoices/:id" 
-              element={
-                <ProtectedRoute>
-                  <InvoiceView />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/invoices/:id/edit" 
-              element={
-                <ProtectedRoute>
-                  <InvoiceEdit />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/clients" 
-              element={
-                <ProtectedRoute>
-                  <Clients />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/items" 
-              element={
-                <ProtectedRoute>
-                  <Items />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/quotes" 
-              element={
-                <ProtectedRoute>
-                  <Quotes />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/quotes/new" 
-              element={
-                <ProtectedRoute>
-                  <QuoteCreate />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/quotes/:id" 
-              element={
-                <ProtectedRoute>
-                  <QuoteView />
-                </ProtectedRoute>
-              } 
-            />
-            <Route 
-              path="/quotes/:id/edit" 
-              element={
-                <ProtectedRoute>
-                  <QuoteEdit />
-                </ProtectedRoute>
-              } 
-            />
-            <Route path="/" element={<Navigate to="/dashboard" />} />
+            <Route path="/*" element={<ProtectedRoutes />} />
           </Routes>
         </div>
       </Router>

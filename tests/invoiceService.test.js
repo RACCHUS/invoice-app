@@ -7,7 +7,7 @@ const { invoiceService } = await import('../src/services/InvoiceServices.js');
 const { clientService } = await import('../src/services/clientService.js');
 const { itemService } = await import('../src/services/itemService.js');
 const { store, resetStore } = await import('./helpers/firestoreMock.js');
-const { suggestNextNumber } = await import('../src/utils/invoiceData.js');
+const { suggestNextNumber, localDate, addDays } = await import('../src/utils/invoiceData.js');
 
 const userId = 'user-1';
 const invoice = (overrides = {}) => ({
@@ -67,14 +67,34 @@ test('the next-number suggestion follows saved invoices and ignores quotes', asy
   assert.equal(suggestNextNumber(await invoiceService.getInvoices(userId), 'quote'), 'QUO-0051');
 });
 
-test('converting a quote assigns the next invoice number', async () => {
+test('converting a quote creates a new invoice dated today with the next number, and keeps the quote', async () => {
   await invoiceService.saveWithDetails(invoice({ invoiceNumber: 'JOB-0041' }));
-  const quoteId = await invoiceService.saveWithDetails(invoice({ invoiceNumber: 'QUO-0003', type: 'quote', status: 'quote' }));
+  const quoteId = await invoiceService.saveWithDetails(invoice({
+    invoiceNumber: 'QUO-0003', type: 'quote', status: 'quote', date: '2000-01-01', dueDate: '2000-02-01'
+  }));
   const quote = await invoiceService.getInvoiceById(quoteId);
-  await invoiceService.convertToInvoice(quote);
-  const converted = await invoiceService.getInvoiceById(quoteId);
+  const { id, invoiceNumber } = await invoiceService.convertToInvoice(quote, { paymentTerms: 30, paymentInstructions: 'E-transfer' });
+  assert.equal(invoiceNumber, 'JOB-0042');
+
+  const converted = await invoiceService.getInvoiceById(id);
   assert.equal(converted.type, 'invoice');
-  assert.equal(converted.invoiceNumber, 'JOB-0042');
+  assert.equal(converted.status, 'pending', 'an old quote must not become an overdue invoice');
+  assert.equal(converted.date, localDate());
+  assert.equal(converted.dueDate, addDays(localDate(), 30));
+  assert.equal(converted.quoteId, quoteId);
+  assert.equal(converted.total, 330);
+  assert.equal(converted.paymentInstructions, 'E-transfer');
+
+  const kept = await invoiceService.getInvoiceById(quoteId);
+  assert.equal(kept.type, 'quote');
+  assert.equal(kept.convertedInvoiceId, id);
+  await assert.rejects(() => invoiceService.convertToInvoice(kept), /already converted/);
+});
+
+test('without payment terms a converted invoice has no due date', async () => {
+  const quoteId = await invoiceService.saveWithDetails(invoice({ invoiceNumber: 'Q-1', type: 'quote', status: 'quote', dueDate: '2000-02-01' }));
+  const { id } = await invoiceService.convertToInvoice(await invoiceService.getInvoiceById(quoteId));
+  assert.equal((await invoiceService.getInvoiceById(id)).dueDate, '');
 });
 
 test('marking paid and unpaid persists, and an unpaid past-due invoice shows overdue', async () => {

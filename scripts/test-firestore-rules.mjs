@@ -22,7 +22,7 @@ const path = (collection, id = 'doc1') => `/databases/(default)/documents/${coll
 const cases = [];
 const add = (name, expectation, request, resource) => cases.push({ name, testCase: { expectation, request, resource } });
 
-for (const collection of ['invoices', 'clients', 'items']) {
+for (const collection of ['invoices', 'clients', 'items', 'recurring']) {
   const mine = { data: { userId: owner, name: 'x' } };
   const theirs = { data: { userId: other, name: 'x' } };
   const p = path(collection);
@@ -41,6 +41,17 @@ for (const collection of ['invoices', 'clients', 'items']) {
   add(`${collection}: signed-out cannot read`, 'DENY', { path: p, method: 'get' }, mine);
   add(`${collection}: signed-out cannot delete`, 'DENY', { path: p, method: 'delete' }, mine);
 }
+const profile = path('profiles', owner);
+const ownProfile = { data: { userId: owner, businessName: 'My Co' } };
+add('profiles: owner can read their profile', 'ALLOW', { auth: { uid: owner }, path: profile, method: 'get' }, ownProfile);
+add('profiles: owner can create their profile', 'ALLOW', { auth: { uid: owner }, path: profile, method: 'create', resource: ownProfile });
+add('profiles: owner can update their profile', 'ALLOW', { auth: { uid: owner }, path: profile, method: 'update', resource: ownProfile }, ownProfile);
+add('profiles: other user cannot read it', 'DENY', { auth: { uid: other }, path: profile, method: 'get' }, ownProfile);
+add('profiles: other user cannot write it', 'DENY',
+  { auth: { uid: other }, path: profile, method: 'update', resource: { data: { userId: other } } }, ownProfile);
+add('profiles: cannot be stored under another user id', 'DENY',
+  { auth: { uid: owner }, path: profile, method: 'create', resource: { data: { userId: other } } });
+add('profiles: signed-out cannot read', 'DENY', { path: profile, method: 'get' }, ownProfile);
 add('unknown collections are denied', 'DENY',
   { auth: { uid: owner }, path: path('secrets'), method: 'create', resource: { data: { userId: owner } } });
 
