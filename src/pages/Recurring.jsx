@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/auth';
+import { useProfile } from '../contexts/profile';
 import { recurringService } from '../services/recurringService';
 import { FREQUENCIES, calculateTotals, formatMoney } from '../utils/invoiceData';
 import { formatDate } from '../utils/formatters';
@@ -8,6 +9,8 @@ import { friendlyError } from '../utils/errors';
 
 export default function Recurring() {
   const { currentUser } = useAuth();
+  // Repeats created when the app opens update these schedules, so reload once that finishes.
+  const { generated } = useProfile();
   const [state, setState] = useState({ uid: null, schedules: [], error: '' });
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -20,7 +23,7 @@ export default function Recurring() {
       .then(schedules => active && setState({ uid: currentUser.uid, schedules, error: '' }))
       .catch(error => active && setState({ uid: currentUser.uid, schedules: [], error: friendlyError('load your repeating invoices', error) }));
     return () => { active = false; };
-  }, [currentUser.uid, reload]);
+  }, [currentUser.uid, reload, generated]);
 
   const run = async (id, action, failure) => {
     if (busyId) return;

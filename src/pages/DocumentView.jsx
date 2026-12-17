@@ -28,6 +28,13 @@ function Letterhead({ profile, sender }) {
   );
 }
 
+// Matches the PDF: the From block is left out when the letterhead already shows the business details.
+function senderInLetterhead(profile) {
+  const letterhead = profile?.letterhead;
+  if (!letterhead?.image) return false;
+  return letterhead.style === 'logo' || (letterhead.style === 'banner' && letterhead.showSenderDetails === false);
+}
+
 function PaymentsPanel({ invoice, onChange, disabled }) {
   const money = amount => formatMoney(amount, invoice.currency);
   const [form, setForm] = useState(null);
@@ -294,8 +301,8 @@ export default function DocumentView({ type = 'invoice' }) {
             {cleanText(document.date) && cleanText(document.dueDate) && <br />}
             {cleanText(document.dueDate) && <><strong>{quoteView ? 'Valid Until' : 'Due Date'}:</strong> {formatDate(document.dueDate)}</>}
           </div>}
-          <DetailBlock title="From" values={[document.sender?.businessName, document.sender?.name, document.sender?.address,
-            document.sender?.phone, document.sender?.email, document.sender?.website, document.sender?.taxId]} />
+          {!senderInLetterhead(profile) && <DetailBlock title="From" values={[document.sender?.businessName, document.sender?.name, document.sender?.address,
+            document.sender?.phone, document.sender?.email, document.sender?.website, document.sender?.taxId]} />}
           <DetailBlock title="To" values={[document.recipient?.name, document.recipient?.address, document.recipient?.email]} />
           <DetailBlock title="Job Site" values={[document.jobSite]} />
           <div className="invoice-details-section">
