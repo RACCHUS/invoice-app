@@ -50,7 +50,7 @@ export default function DocumentList({ type = 'invoice' }) {
     setDeletingId(document.id);
     setError('');
     try {
-      await invoiceService.deleteInvoice(document.id);
+      await invoiceService.deleteInvoice(document.id, { quoteId: document.quoteId });
       setDocuments(prev => prev.filter(item => item.id !== document.id));
     } catch (error) {
       setError(friendlyError(`delete the ${quotes ? 'quote' : 'invoice'}`, error));

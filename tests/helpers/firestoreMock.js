@@ -66,6 +66,7 @@ export const writeBatch = () => {
   return {
     set: (ref, data, options) => ops.push(() => setDoc(ref, data, options)),
     update: (ref, data) => ops.push(() => updateDoc(ref, data)),
+    delete: ref => ops.push(() => deleteDoc(ref)),
     commit: async () => { for (const op of ops) await op(); }
   };
 };

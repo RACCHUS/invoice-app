@@ -103,3 +103,24 @@ test('friendlyError falls back to the error message, then a generic message', ()
   assert.equal(friendlyError('delete item', {}), "Couldn't delete item: an unexpected error occurred.");
   assert.equal(friendlyError('delete item', undefined), "Couldn't delete item: an unexpected error occurred.");
 });
+
+test('deleting a converted invoice unlinks its quote so it can be converted again', async () => {
+  const { quoteId } = await seed();
+  const converted = await invoiceService.convertToInvoice(await invoiceService.getInvoiceById(quoteId));
+  const invoice = await invoiceService.getInvoiceById(converted.id);
+  await invoiceService.deleteInvoice(invoice.id, { quoteId: invoice.quoteId });
+  const quote = await invoiceService.getInvoiceById(quoteId);
+  assert.equal(await invoiceService.getInvoiceById(converted.id), null);
+  assert.equal(quote.convertedInvoiceId, null);
+  assert.equal(quote.convertedInvoiceNumber, null);
+  const again = await invoiceService.convertToInvoice(quote);
+  assert.ok(await invoiceService.getInvoiceById(again.id));
+});
+
+test('deleting a converted invoice still works when its quote is gone', async () => {
+  const { quoteId } = await seed();
+  const converted = await invoiceService.convertToInvoice(await invoiceService.getInvoiceById(quoteId));
+  await invoiceService.deleteInvoice(quoteId);
+  await invoiceService.deleteInvoice(converted.id, { quoteId });
+  assert.equal(await invoiceService.getInvoiceById(converted.id), null);
+});

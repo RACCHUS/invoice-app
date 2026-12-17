@@ -26,6 +26,17 @@ const duplicateNumberError = (number, quote) => Object.assign(
   { code: 'duplicate-number' }
 );
 
+// The quote's ref when it still exists and still points at this invoice; otherwise null.
+async function linkedQuote(quoteId, invoiceId) {
+  const quoteRef = doc(db, COLLECTION_NAME, quoteId);
+  try {
+    const snapshot = await getDoc(quoteRef);
+    return snapshot.exists() && snapshot.data().convertedInvoiceId === invoiceId ? quoteRef : null;
+  } catch {
+    return null; // Offline with the quote not cached: delete the invoice anyway.
+  }
+}
+
 export const invoiceService = {
   async getInvoices(userId) {
     try {
@@ -195,10 +206,20 @@ export const invoiceService = {
     return { id: invoiceRef.id, invoiceNumber };
   },
 
-  async deleteInvoice(invoiceId) {
+  // Pass the invoice's quoteId so the quote it came from stops linking to it and can be converted again.
+  async deleteInvoice(invoiceId, { quoteId } = {}) {
     if (!invoiceId) throw new Error('Missing invoice id to delete.');
+    const invoiceRef = doc(db, COLLECTION_NAME, invoiceId);
     try {
-      await settled(deleteDoc(doc(db, COLLECTION_NAME, invoiceId)));
+      const quoteRef = quoteId && await linkedQuote(quoteId, invoiceId);
+      if (!quoteRef) {
+        await settled(deleteDoc(invoiceRef));
+        return;
+      }
+      const batch = writeBatch(db);
+      batch.delete(invoiceRef);
+      batch.update(quoteRef, { convertedInvoiceId: null, convertedInvoiceNumber: null, convertedAt: null, updatedAt: serverTimestamp() });
+      await settled(batch.commit());
     } catch (error) {
       console.error('Error deleting invoice:', error);
       throw error;

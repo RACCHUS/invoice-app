@@ -259,7 +259,7 @@ export default function DocumentView({ type = 'invoice' }) {
     const what = `${quoteView ? 'quote' : 'invoice'} #${document.invoiceNumber}`;
     if (!window.confirm(`Delete ${what}? This can't be undone.`)) return;
     run(async () => {
-      await invoiceService.deleteInvoice(id);
+      await invoiceService.deleteInvoice(id, { quoteId: document.quoteId });
       navigate(basePath);
     }, `delete the ${quoteView ? 'quote' : 'invoice'}`);
   };
